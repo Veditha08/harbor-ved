@@ -11,9 +11,14 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import {
+    ComponentFixture,
+    fakeAsync,
+    TestBed,
+    tick,
+} from '@angular/core/testing';
 import { NO_ERRORS_SCHEMA } from '@angular/core';
-import { of, Subscription } from 'rxjs';
+import { of, Subject, Subscription } from 'rxjs';
 import { ActivatedRoute } from '@angular/router';
 import { MessageHandlerService } from '../../../shared/services/message-handler.service';
 import { RobotAccountComponent } from './robot-account.component';
@@ -21,11 +26,13 @@ import { UserPermissionService } from '../../../shared/services';
 import { OperationService } from '../../../shared/components/operation/operation.service';
 import { RobotService } from '../../../../../ng-swagger-gen/services/robot.service';
 import {
+    HttpErrorResponse,
     HttpHeaders,
     HttpResponse,
     provideHttpClient,
     withInterceptorsFromDi,
 } from '@angular/common/http';
+import { FilterComponent } from '../../../shared/components/filter/filter.component';
 import { Robot } from '../../../../../ng-swagger-gen/models/robot';
 import { delay } from 'rxjs/operators';
 import {
@@ -130,6 +137,7 @@ describe('RobotAccountComponent', () => {
     const fakedMessageHandlerService = {
         showSuccess() {},
         error() {},
+        handleError() {},
     };
     beforeEach(async () => {
         await TestBed.configureTestingModule({
@@ -190,4 +198,46 @@ describe('RobotAccountComponent', () => {
         const rows = fixture.nativeElement.querySelectorAll('clr-dg-row');
         expect(rows.length).toEqual(3);
     });
+    it('should continue searching after a transient HTTP error', fakeAsync(() => {
+        const robotService = TestBed.inject(RobotService);
+        const msgHandler = TestBed.inject(MessageHandlerService);
+        const firstRequest$ = new Subject<HttpResponse<Array<Robot>>>();
+        const successRes = new HttpResponse<Array<Robot>>({
+            headers: new HttpHeaders({ 'x-total-count': '1' }),
+            body: [robot1],
+        });
+        const listSpy = spyOn(
+            robotService,
+            'ListRobotResponse'
+        ).and.returnValues(firstRequest$.asObservable(), of(successRes));
+        const handleErrorSpy = spyOn(msgHandler, 'handleError');
+
+        component.searchSub.unsubscribe();
+        component.searchSub = null;
+        component.filterComponent = {
+            filterTerms: new Subject<string>(),
+        } as FilterComponent;
+        component.ngOnInit();
+
+        component.filterComponent.filterTerms.next('broken');
+        tick(500);
+        expect(listSpy).toHaveBeenCalledTimes(1);
+        expect(component.loading).toBeTrue();
+
+        const httpError = new HttpErrorResponse({
+            status: 500,
+            statusText: 'Internal Server Error',
+        });
+        firstRequest$.error(httpError);
+        expect(handleErrorSpy).toHaveBeenCalledOnceWith(httpError);
+        expect(component.loading).toBeFalse();
+        expect(component.searchSub.closed).toBeFalse();
+
+        component.filterComponent.filterTerms.next('robot1');
+        tick(500);
+        expect(listSpy).toHaveBeenCalledTimes(2);
+        expect(component.loading).toBeFalse();
+        expect(component.total).toBe(1);
+        expect(component.robots).toEqual([robot1]);
+    }));
 });
